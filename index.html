@@ -4,6 +4,9 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
 <meta http-equiv="Content-Security-Policy" content="default-src 'self'; font-src data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; object-src 'none';">
+<!-- Deze tool gaat over kleur: vraag de browser en Dark Reader om de pagina niet donker te maken. -->
+<meta name="color-scheme" content="only light">
+<meta name="darkreader-lock">
 <title>Collage Maker | The Kind Kids</title>
 <!-- Gebouwd met toepassingen/tools/bouw_tool.py uit de repo tkk-merk (2026-12-23). Niet hier aanpassen: pas
      toepassingen/tools/collage-maker/bron.html aan en bouw opnieuw. -->
@@ -445,7 +448,8 @@ input[type=file] { display: none; }
 
 /* ---------- kleuren ---------- */
 .color-palette { display: flex; flex-wrap: wrap; gap: var(--tkk-maat-12); }
-.color-swatch { width: 32px; height: 32px; border: var(--tkk-lijn-dun) solid var(--tkk-web-veld-rand); border-radius: 50%; cursor: pointer; }
+.color-swatch { width: 32px; height: 32px; border: var(--tkk-lijn-dun) solid var(--tkk-web-veld-rand); border-radius: 50%; cursor: pointer; overflow: hidden; }
+.color-swatch img { display: block; width: 100%; height: 100%; }
 .color-swatch:hover { border-color: var(--tkk-kleur-zwart); }
 .color-swatch.active { box-shadow: 0 0 0 2px var(--tkk-kleur-wit), 0 0 0 4px var(--tkk-kleur-zwart); }
 
@@ -491,6 +495,7 @@ input[type=file] { display: none; }
 #svg-overlay { z-index: 10; }
 #photo-layer:active, #svg-overlay:active { cursor: grabbing; }
 #photo-layer img { display: block; max-width: none; pointer-events: none; }
+#svg-overlay img { display: block; width: 100%; height: 100%; pointer-events: none; }
 @media (max-width: 768px) {
   #canvas-wrapper { --zij: min(calc(100vw - 24px), calc(100vh - var(--topnav-height) - 80px)); }
   #app.sheet-open #canvas-area { justify-content: flex-start; }
@@ -765,20 +770,28 @@ function addPhotoThumb(src, name) {
   layer.addEventListener('pointerup', () => { photo.dragging = false; });
 })();
 
+// Kleuren tonen we als afbeelding, niet als CSS-kleur: een extensie die pagina's donker maakt, past CSS-kleuren aan
+// maar afbeeldingen niet. Zo is wat je ziet ook wat je exporteert.
+const svgUrl = svg => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
+const gekleurd = () => krib.content.replace(/currentColor/g, krib.color);
+
 function initColors() {
   const palette = document.getElementById('color-palette');
   TKK_COLORS.forEach((c, i) => {
     const sw = document.createElement('button');
     sw.type = 'button';
-    sw.className = 'color-swatch' + (c.hex.toUpperCase() === '#FFFFFF' ? ' swatch-white' : '') + (c.hex === '#000000' ? ' active' : '');
-    sw.style.background = c.hex;
+    sw.className = 'color-swatch' + (c.label === 'Zwart' ? ' active' : '');
+    if (c.label === 'Zwart') krib.color = c.hex;
+    const vlak = new Image(); vlak.alt = ''; vlak.draggable = false;
+    vlak.src = svgUrl(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1 1"><rect width="1" height="1" fill="${c.hex}"/></svg>`);
+    sw.appendChild(vlak);
     sw.setAttribute('aria-label', c.label);
     sw.title = c.label;
     sw.onclick = () => {
       document.querySelectorAll('.color-swatch').forEach(s => s.classList.remove('active'));
       sw.classList.add('active');
       krib.color = c.hex;
-      document.getElementById('svg-overlay').style.color = krib.color;
+      renderSvg();
     };
     palette.appendChild(sw);
   });
@@ -879,10 +892,10 @@ function renderSvg() {
   const vb = getSvgViewbox();
   const w = (krib.scale / 100) * P;
   const h = w * (vb.h / vb.w);
-  overlay.innerHTML = krib.content;
-  const svgEl = overlay.querySelector('svg');
-  if (svgEl) { svgEl.style.width = w + 'px'; svgEl.style.height = h + 'px'; svgEl.style.display = 'block'; }
-  overlay.style.color = krib.color;
+  let img = overlay.querySelector('img');
+  if (!img) { img = new Image(); img.alt = ''; overlay.appendChild(img); }
+  const src = svgUrl(gekleurd());
+  if (img.src !== src) img.src = src;
   applyOverlayTransform(vb);
 }
 
@@ -897,7 +910,6 @@ function applyOverlayTransform(vb) {
   overlay.style.width = w + 'px'; overlay.style.height = h + 'px';
   overlay.style.transformOrigin = '50% 50%';
   overlay.style.transform = `rotate(${krib.rotate}deg)`;
-  overlay.style.color = krib.color;
 }
 
 function updateSvgControls() {
@@ -905,14 +917,6 @@ function updateSvgControls() {
   krib.rotate = parseInt(document.getElementById('ctrl-rotate').value);
   document.getElementById('val-scale').textContent  = krib.scale + '%';
   document.getElementById('val-rotate').textContent = krib.rotate + '°';
-  if (krib.content) {
-    const vb = getSvgViewbox();
-    const P = previewSize();
-    const w = (krib.scale / 100) * P;
-    const h = w * (vb.h / vb.w);
-    const svgEl = document.querySelector('#svg-overlay svg');
-    if (svgEl) { svgEl.style.width = w + 'px'; svgEl.style.height = h + 'px'; }
-  }
   applyOverlayTransform();
 }
 
@@ -935,6 +939,16 @@ function updateSvgControls() {
   overlay.addEventListener('pointerup', () => { krib.dragging = false; });
 })();
 
+// Zelf omrekenen in plaats van met ctx.filter: Safari (ook op iPhone) kent dat niet en exporteerde de foto in kleur.
+// Zelfde weging als grayscale(100%) in CSS, dus gelijk aan het voorbeeld op het scherm.
+function naarZwartwit(ctx, px) {
+  const beeld = ctx.getImageData(0, 0, px, px), d = beeld.data;
+  for (let i = 0; i < d.length; i += 4) {
+    d[i] = d[i + 1] = d[i + 2] = 0.2126 * d[i] + 0.7152 * d[i + 1] + 0.0722 * d[i + 2];
+  }
+  ctx.putImageData(beeld, 0, 0);
+}
+
 async function exportCanvas(exportPx, btn) {
   const orig = btn.textContent;
   btn.disabled = true;
@@ -951,9 +965,8 @@ async function exportCanvas(exportPx, btn) {
       img.onload = () => {
         const w = photo.naturalW * (photo.scale / 100) * ratio;
         const h = photo.naturalH * (photo.scale / 100) * ratio;
-        ctx.filter = 'grayscale(1)';
         ctx.drawImage(img, photo.x * ratio, photo.y * ratio, w, h);
-        ctx.filter = 'none';
+        naarZwartwit(ctx, exportPx);
         resolve();
       };
       img.src = photo.src;
@@ -964,7 +977,7 @@ async function exportCanvas(exportPx, btn) {
     const vb = getSvgViewbox();
     const w = (krib.scale / 100) * P * ratio;
     const h = w * (vb.h / vb.w);
-    const colored = krib.content.replace(/currentColor/g, krib.color);
+    const colored = gekleurd();
     await new Promise(resolve => {
       const blob = new Blob([colored], { type: 'image/svg+xml' });
       const url  = URL.createObjectURL(blob);
